@@ -589,12 +589,12 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
             return (bytesPerSecond * durationSeconds) / (1024 * 1024); // 转换为MB
         };
 
-        // 按照编码优先级排序：av1 > hevc > avc
+        // 按照编码优先级排序：hevc > av1 > avc
         // 注意：av01表示AV1, hev1表示HEVC, avc1表示AVC
         const getCodecType = (codecs) => {
             const codecLower = codecs.toLowerCase();
             if (codecLower.includes('av01') || codecLower.includes('av1')) return 'av1';
-            if (codecLower.includes('hev1') || codecLower.includes('hevc')) return 'hevc';
+            if (codecLower.includes('hev1') || codecLower.includes('hvc1') || codecLower.includes('hevc')) return 'hevc';
             if (codecLower.includes('avc1') || codecLower.includes('avc')) return 'avc';
             return 'unknown';
         };
@@ -616,7 +616,7 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
                 break;
             default:
                 // auto: 默认优先级 av1 > hevc > avc
-                codecPriority = { av1: 1, hevc: 2, avc: 3, unknown: 999 };
+                codecPriority = { hevc: 1, av1: 2, avc: 3, unknown: 999 };
                 break;
         }
         const sortedVideos = matchingVideos.sort((a, b) => {
