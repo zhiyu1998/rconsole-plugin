@@ -2335,25 +2335,36 @@ export class tools extends plugin {
 
         try {
             // 获取动态数据
-            const { title, paragraphs, commentId, commentType, ownerMid, cover } = await getDynamic(dynamicId, session);
+            const dynamicResult = await getDynamic(dynamicId, session);
+            if (dynamicResult.fallbackArticleId) {
+                await this.biliArticle(e, `https://www.bilibili.com/read/cv${dynamicResult.fallbackArticleId}`);
+                return url;
+            }
+            const { title, paragraphs, commentId, commentType, ownerMid, cover } = dynamicResult;
+
             // 发送识别消息
             let identifyText = `${this.identifyPrefix}识别：哔哩哔哩动态`;
             if (title) {
                 identifyText += `\n📝 标题：${title}`;
             }
-            await e.reply(identifyText);
+            const identifyMsg = (this.biliDisplayCover && cover)
+                ? [segment.image(cover), identifyText]
+                : identifyText;
+            await replyWithRetry(e, Bot, identifyMsg);
+
             // 如果没有内容 直接返回
             if (!paragraphs || paragraphs.length === 0) {
                 return url;
             }
+
             // 构建合并转发消息
             const forwardMsgList = [];
             const MSG_ELEMENT_LIMIT = this.msgElementLimit;
             let currentMsg = []; // 当前消息段
             let elementCount = 0; // 当前元素计数
-            let hasAddedIntro = false;
-            let textBuffer = []; // 文本缓冲区 用于合并连续的文本段落
+            let textBuffer = []; // 文本段落缓冲区
             let topicBuffer = []; // 话题缓冲区
+
             // 检查并处理消息限制
             const checkAndResetIfLimitReached = () => {
                 if (elementCount >= MSG_ELEMENT_LIMIT) {
@@ -2367,64 +2378,49 @@ export class tools extends plugin {
                 }
             };
 
+            const flushTextBuffers = () => {
+                if (textBuffer.length === 0 && topicBuffer.length === 0) {
+                    return;
+                }
+                const blocks = [];
+                if (topicBuffer.length > 0) {
+                    blocks.push(topicBuffer.join('\n'));
+                }
+                if (textBuffer.length > 0) {
+                    // 段落之间保留空行 单段内部换行原样保留
+                    blocks.push(textBuffer.join('\n\n'));
+                }
+                currentMsg.push(blocks.join('\n\n'));
+                elementCount++;
+                textBuffer = [];
+                topicBuffer = [];
+                checkAndResetIfLimitReached();
+            };
+
+            const textBlockTypes = new Set(['text', 'pic_comment', 'quote', 'list', 'code', 'link_card', 'divider']);
+
             // 按原始顺序遍历段落
             for (let i = 0; i < paragraphs.length; i++) {
                 const para = paragraphs[i];
-                if (para.type === 'text') {
-                    // 文字段落
-                    textBuffer.push(para.content);
-                } else if (para.type === 'topic') {
-                    // 话题段落
+                if (para.type === 'topic') {
                     topicBuffer.push(para.content);
+                } else if (textBlockTypes.has(para.type)) {
+                    textBuffer.push(para.content);
+                } else if (para.type === 'blank') {
+                    // 忽略显式空行避免过多换行
+                    continue;
                 } else if (para.type === 'image') {
                     // 遇到图片时 先处理积累的文本和话题
-                    if (textBuffer.length > 0 || topicBuffer.length > 0) {
-                        let combinedText = '';
-                        // 如果是第一个文字段落 添加话题和简介标记
-                        if (!hasAddedIntro) {
-                            if (topicBuffer.length > 0) {
-                                combinedText += topicBuffer.join('\n') + '\n';
-                            }
-                            combinedText += '📄 简介：' + textBuffer.join('\n');
-                            hasAddedIntro = true;
-                        } else {
-                            if (topicBuffer.length > 0) {
-                                combinedText += topicBuffer.join('\n') + '\n';
-                            }
-                            combinedText += textBuffer.join('\n');
-                        }
-                        currentMsg.push(combinedText);
-                        elementCount++;
-                        textBuffer = [];
-                        topicBuffer = [];
-                        checkAndResetIfLimitReached();
-                    }
+                    flushTextBuffers();
                     // 添加图片
                     currentMsg.push(segment.image(para.url));
                     elementCount++;
                     checkAndResetIfLimitReached();
                 }
-                // 如果是最后一个段落且有未处理的文本
-                if (i === paragraphs.length - 1 && (textBuffer.length > 0 || topicBuffer.length > 0)) {
-                    let combinedText = '';
-                    if (!hasAddedIntro) {
-                        if (topicBuffer.length > 0) {
-                            combinedText += topicBuffer.join('\n') + '\n';
-                        }
-                        combinedText += '📄 简介：' + textBuffer.join('\n');
-                        hasAddedIntro = true;
-                    } else {
-                        if (topicBuffer.length > 0) {
-                            combinedText += topicBuffer.join('\n') + '\n';
-                        }
-                        combinedText += textBuffer.join('\n');
-                    }
-                    currentMsg.push(combinedText);
-                    elementCount++;
-                    textBuffer = [];
-                    topicBuffer = [];
-                }
             }
+            // 处理末尾剩余的文本和话题
+            flushTextBuffers();
+
             // 添加最后一组消息
             if (currentMsg.length > 0) {
                 forwardMsgList.push({

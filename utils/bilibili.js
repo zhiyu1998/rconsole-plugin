@@ -7,6 +7,8 @@ import qrcode from "qrcode"
 import util from "util";
 import { BILI_RESOLUTION_LIST } from "../constants/constant.js";
 import {
+    BILI_ARTICLE_INFO,
+    BILI_ARTICLE_VIEW,
     BILI_BANGUMI_STREAM,
     BILI_BVID_TO_CID,
     BILI_DYNAMIC,
@@ -1308,165 +1310,192 @@ export async function getBangumiVideoInfo(epId) {
 }
 
 /**
- * 获取动态
- * @param dynamicId 动态ID
- * @param SESSDATA 登录凭证
- * @returns {Promise<{title: string, paragraphs: Array}>} 返回标题和段落数组
+ * 获取动态/图文详情
+ * @param {string} dynamicId - 动态 ID
+ * @param {string} SESSDATA - 登录凭证
+ * @returns {Promise<{
+ *   title?: string,
+ *   paragraphs?: Array<{type: string, content?: string, url?: string}>,
+ *   commentId?: string,
+ *   commentType?: number,
+ *   ownerMid?: string|number,
+ *   cover?: string,
+ *   fallbackArticleId?: string
+ * }>} 返回解析后的动态数据；命中旧专栏回退时仅返回 fallbackArticleId
  */
 export async function getDynamic(dynamicId, SESSDATA) {
     const dynamicApi = BILI_DYNAMIC.replace("{}", dynamicId);
-    return axios.get(dynamicApi, {
+    const resp = await axios.get(dynamicApi, {
         headers: {
             ...BILI_HEADER,
             Cookie: `SESSDATA=${SESSDATA}`
         },
-    }).then(resp => {
-        const item = resp.data?.data?.item;
-        let title = '';
-        let paragraphs = []; // 按原始顺序存储所有段落
+    });
 
-        // 遍历所有模块
-        for (const module of item.modules) {
-            // MODULE_TYPE_TITLE: 标题
-            if (module.module_type === 'MODULE_TYPE_TITLE' && module.module_title) {
-                title = decodeHtmlEntities(module.module_title.text || '');
-            }
-            // MODULE_TYPE_TOPIC: 话题
-            else if (module.module_type === 'MODULE_TYPE_TOPIC' && module.module_topic) {
-                paragraphs.push({
-                    type: 'topic',
-                    content: `🏷️ 话题：${decodeHtmlEntities(module.module_topic.name)}`
-                });
-            }
-            // MODULE_TYPE_TOP: 顶部大图/banner
-            else if (module.module_type === 'MODULE_TYPE_TOP' && module.module_top?.display) {
-                const display = module.module_top.display;
-                // 处理顶部图片
-                if (display.type === 1 && display.album?.pics) {
-                    for (const pic of display.album.pics) {
+    const data = resp.data?.data;
+    const item = data?.item;
+    if (!item?.modules) {
+        // 部分旧专栏在 opus 接口会返回 fallback 按专栏解析
+        if (data?.fallback?.type === 2 && data?.fallback?.id) {
+            return { fallbackArticleId: String(data.fallback.id) };
+        }
+        throw new Error(resp.data?.message || '动态数据为空或无法解析');
+    }
+
+    let title = '';
+    let paragraphs = []; // 按原始顺序存储所有段落
+
+    // 遍历所有模块
+    for (const module of item.modules) {
+        // MODULE_TYPE_TITLE: 标题
+        if (module.module_type === 'MODULE_TYPE_TITLE' && module.module_title) {
+            title = decodeHtmlEntities(module.module_title.text || '');
+        }
+        // MODULE_TYPE_TOPIC: 话题
+        else if (module.module_type === 'MODULE_TYPE_TOPIC' && module.module_topic) {
+            paragraphs.push({
+                type: 'topic',
+                content: `🏷️ 话题：${decodeHtmlEntities(module.module_topic.name)}`
+            });
+        }
+        // MODULE_TYPE_TOP: 顶部相册
+        else if (module.module_type === 'MODULE_TYPE_TOP' && module.module_top?.display) {
+            const display = module.module_top.display;
+            if (display.type === 1 && display.album?.pics?.length) {
+                for (const pic of display.album.pics) {
+                    if (pic.url) {
                         paragraphs.push({
                             type: 'image',
-                            url: pic.url
+                            url: normalizeBiliUrl(pic.url)
                         });
-                    }
-                }
-            }
-
-            // 提取内容模块
-            if (module.module_type === 'MODULE_TYPE_CONTENT') {
-                const paraList = module.module_content?.paragraphs || [];
-                for (const para of paraList) {
-                    // para_type=1: 文本段落
-                    if (para.para_type === 1 && para.text) {
-                        const textContent = extractTextFromNodes(para.text.nodes);
-                        if (textContent && textContent.trim()) {
+                        const picComment = decodeHtmlEntities(pic.comment || '').replace(/^\n+|\n+$/g, '');
+                        if (picComment && picComment.trim()) {
                             paragraphs.push({
-                                type: 'text',
-                                content: textContent
-                            });
-                        }
-                    }
-                    // para_type=2: 图片段落
-                    else if (para.para_type === 2 && para.pic) {
-                        for (const pic of para.pic.pics || []) {
-                            if (pic.url) {
-                                paragraphs.push({
-                                    type: 'image',
-                                    url: pic.url
-                                });
-                            }
-                        }
-                    }
-                    // para_type=3: 分割线
-                    else if (para.para_type === 3) {
-                        paragraphs.push({
-                            type: 'divider',
-                            content: '---'
-                        });
-                    }
-                    // para_type=4: 块引用
-                    else if (para.para_type === 4 && para.text) {
-                        const textContent = extractTextFromNodes(para.text.nodes);
-                        if (textContent && textContent.trim()) {
-                            paragraphs.push({
-                                type: 'quote',
-                                content: `「${textContent}」`
-                            });
-                        }
-                    }
-                    // para_type=5: 列表
-                    else if (para.para_type === 5 && para.list) {
-                        for (const item of para.list.items || []) {
-                            const listText = extractTextFromNodes(item.nodes);
-                            if (listText && listText.trim()) {
-                                paragraphs.push({
-                                    type: 'list',
-                                    content: `• ${listText}`
-                                });
-                            }
-                        }
-                    }
-                    // para_type=6: 链接卡片
-                    else if (para.para_type === 6 && para.link_card) {
-                        const card = para.link_card.card;
-                        if (card) {
-                            // 提取卡片的基本信息和URL
-                            let cardText = '';
-                            let cardUrl = '';
-
-                            if (card.type === 'LINK_CARD_TYPE_UGC' && card.ugc) {
-                                cardText = card.ugc.title || '视频链接';
-                                cardUrl = card.ugc.jump_url || '';
-                            } else if (card.type === 'LINK_CARD_TYPE_WEB' && card.common) {
-                                cardText = card.common.title || '网页链接';
-                                cardUrl = card.common.jump_url || '';
-                            } else if (card.type === 'LINK_CARD_TYPE_COMMON' && card.common) {
-                                cardText = card.common.title || '链接';
-                                cardUrl = card.common.jump_url || '';
-                            } else if (card.type === 'LINK_CARD_TYPE_VOTE' && card.vote) {
-                                cardText = `投票：${card.vote.title || '投票'}`;
-                                cardUrl = ''; // 投票卡片没有jump_url？
-                            } else {
-                                cardText = '链接卡片';
-                                cardUrl = '';
-                            }
-                            // 格式化输出:如果有URL则显示 否则只显示文本
-                            let finalText = '';
-                            if (cardUrl) {
-                                finalText = `🔗 ${cardText}(${cardUrl})`;
-                            } else {
-                                finalText = `📊 ${cardText}`;
-                            }
-                            paragraphs.push({
-                                type: 'link_card',
-                                content: finalText
-                            });
-                        }
-                    }
-                    // para_type=7: 代码块
-                    else if (para.para_type === 7 && para.code) {
-                        const codeText = para.code.code_content || '';
-                        if (codeText) {
-                            paragraphs.push({
-                                type: 'code',
-                                content: `\`\`\`\n${codeText}\n\`\`\``
+                                type: 'pic_comment',
+                                content: picComment
                             });
                         }
                     }
                 }
             }
         }
-        const basic = item.basic || {};
-        const cover = paragraphs.find(p => p.type === 'image')?.url || '';
-        return {
-            title,
-            paragraphs,
-            commentId: basic.comment_id_str || '',
-            commentType: Number(basic.comment_type) || 0,
-            ownerMid: basic.uid || '',
-            cover,
-        };
-    });
+
+        // 提取内容模块
+        if (module.module_type === 'MODULE_TYPE_CONTENT') {
+            const paraList = module.module_content?.paragraphs || [];
+            for (const para of paraList) {
+                // para_type=1: 文本段落
+                if (para.para_type === 1 && para.text) {
+                    const textContent = extractTextFromNodes(para.text.nodes);
+                    if (textContent && textContent.trim()) {
+                        paragraphs.push({
+                            type: 'text',
+                            content: textContent.replace(/^\n+|\n+$/g, '')
+                        });
+                    } else if (para.text.nodes?.length > 0) {
+                        // 保留原文显式空行段落
+                        paragraphs.push({
+                            type: 'blank',
+                            content: ''
+                        });
+                    }
+                }
+                // para_type=2: 图片段落
+                else if (para.para_type === 2 && para.pic) {
+                    for (const pic of para.pic.pics || []) {
+                        if (pic.url) {
+                            paragraphs.push({
+                                type: 'image',
+                                url: normalizeBiliUrl(pic.url)
+                            });
+                            const picComment = decodeHtmlEntities(pic.comment || '').replace(/^\n+|\n+$/g, '');
+                            if (picComment && picComment.trim()) {
+                                paragraphs.push({
+                                    type: 'pic_comment',
+                                    content: `↳ ${picComment}`
+                                });
+                            }
+                        }
+                    }
+                }
+                // para_type=3: 分割线
+                else if (para.para_type === 3) {
+                    paragraphs.push({
+                        type: 'divider',
+                        content: '──────────'
+                    });
+                }
+                // para_type=4: 块引用
+                else if (para.para_type === 4 && para.text) {
+                    const textContent = extractTextFromNodes(para.text.nodes).replace(/^\n+|\n+$/g, '');
+                    if (textContent && textContent.trim()) {
+                        paragraphs.push({
+                            type: 'quote',
+                            content: `「${textContent}」`
+                        });
+                    }
+                }
+                // para_type=5: 列表（同一列表内条目合并 保持紧凑）
+                else if (para.para_type === 5 && para.list) {
+                    const isOrdered = para.list.style === 1;
+                    const listLines = (para.list.items || [])
+                        .map((listItem, idx) => {
+                            const listText = extractTextFromNodes(listItem.nodes).replace(/^\n+|\n+$/g, '');
+                            if (!listText || !listText.trim()) return '';
+                            const prefix = isOrdered ? `${listItem.order || idx + 1}. ` : '• ';
+                            return `${prefix}${listText}`;
+                        })
+                        .filter(Boolean);
+                    if (listLines.length > 0) {
+                        paragraphs.push({
+                            type: 'list',
+                            content: listLines.join('\n')
+                        });
+                    }
+                }
+                // para_type=6: 链接卡片
+                else if (para.para_type === 6 && para.link_card) {
+                    const card = para.link_card.card;
+                    if (card) {
+                        const formattedCard = formatDynamicLinkCard(card);
+                        if (formattedCard) {
+                            paragraphs.push({
+                                type: 'link_card',
+                                content: formattedCard
+                            });
+                        }
+                    }
+                }
+                // para_type=7: 代码块
+                else if (para.para_type === 7 && para.code) {
+                    const codeText = para.code.content || para.code.code_content || '';
+                    const codeLang = (para.code.lang || '').replace(/^language-/, '');
+                    if (codeText) {
+                        paragraphs.push({
+                            type: 'code',
+                            content: `\`\`\`${codeLang}\n${codeText}\n\`\`\``
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    const basic = item.basic || {};
+    const commentType = Number(basic.comment_type) || 0;
+    // 只有（comment_type=12）存在封面字段 普通动态没有封面则保持为空
+    const cover = (commentType === 12 && basic.rid_str)
+        ? await getArticleCover(basic.rid_str, SESSDATA)
+        : '';
+
+    return {
+        title,
+        paragraphs,
+        commentId: basic.comment_id_str || '',
+        commentType,
+        ownerMid: basic.uid || '',
+        cover,
+    };
 }
 
 /**
@@ -1565,6 +1594,161 @@ function extractTextFromNodes(nodes) {
     }
     // 解码HTML实体并返回
     return decodeHtmlEntities(text);
+}
+
+/**
+ * 归一化 B 站资源或跳转链接
+ * @param {string} url - 原始链接
+ * @returns {string} 归一化后的链接
+ */
+function normalizeBiliUrl(url = '') {
+    if (!url || typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('//')) {
+        return `https:${trimmed}`;
+    }
+    return trimmed.replace(/^http:\/\//i, 'https://');
+}
+
+/**
+ * 格式化动态正文中的链接卡片（para_type=6）
+ * @param {object} card - link_card.card 对象
+ * @returns {string} 格式化后的文本 无有效内容时返回空字符串
+ */
+function formatDynamicLinkCard(card = {}) {
+    const readText = (val) => decodeHtmlEntities(
+        typeof val === 'string' ? val : (val?.text || '')
+    ).trim();
+
+    if (card.type === 'LINK_CARD_TYPE_ITEM_NULL') {
+        const oid = String(card.oid || '').trim();
+        const nullText = readText(card.item_null?.text);
+        let videoUrl = '';
+        if (/^BV[1-9a-zA-Z]{10}$/.test(oid) || /^av\d+$/i.test(oid)) {
+            videoUrl = `https://www.bilibili.com/video/${oid}`;
+        } else if (/^\d+$/.test(oid)) {
+            videoUrl = `https://www.bilibili.com/video/av${oid}`;
+        }
+        if (videoUrl) {
+            return `🔗 (${videoUrl})`;
+        }
+        return nullText ? `📌 ${nullText}` : '';
+    }
+
+    if (card.type === 'LINK_CARD_TYPE_GOODS' && card.goods?.items?.length) {
+        return card.goods.items
+            .map(item => {
+                const name = readText(item?.name) || '商品';
+                const price = readText(item?.price);
+                const label = price ? `${name} (${price})` : name;
+                const url = normalizeBiliUrl(item?.jump_url);
+                return url ? `🛒 ${label}(${url})` : `🛒 ${label}`;
+            })
+            .filter(Boolean)
+            .join('\n');
+    }
+
+    if (card.type === 'LINK_CARD_TYPE_VOTE' && card.vote) {
+        const voteTitle = readText(card.vote.desc || card.vote.title) || '投票';
+        return `📊 投票：${voteTitle}`;
+    }
+
+    let cardText = '';
+    let cardUrl = '';
+
+    if (card.type === 'LINK_CARD_TYPE_UGC' && card.ugc) {
+        cardText = readText(card.ugc.title) || '视频链接';
+        cardUrl = normalizeBiliUrl(card.ugc.jump_url);
+    } else if (card.type === 'LINK_CARD_TYPE_OPUS' && card.opus) {
+        cardText = readText(card.opus.title) || '图文动态';
+        cardUrl = normalizeBiliUrl(card.opus.jump_url);
+    } else if ((card.type === 'LINK_CARD_TYPE_WEB' || card.type === 'LINK_CARD_TYPE_COMMON') && card.common) {
+        cardText = [readText(card.common.title), readText(card.common.desc1)]
+            .filter(Boolean)
+            .join(' - ') || '网页链接';
+        cardUrl = normalizeBiliUrl(card.common.jump_url);
+    } else if (card.type === 'LINK_CARD_TYPE_LIVE' && card.live) {
+        cardText = readText(card.live.title) || '直播间';
+        cardUrl = normalizeBiliUrl(card.live.jump_url);
+    } else if (card.type === 'LINK_CARD_TYPE_MUSIC' && card.music) {
+        cardText = readText(card.music.title) || '音乐';
+        cardUrl = normalizeBiliUrl(card.music.jump_url);
+    } else if (card.type === 'LINK_CARD_TYPE_RESERVE' && card.reserve) {
+        cardText = [
+            readText(card.reserve.title),
+            readText(card.reserve.desc1),
+            readText(card.reserve.desc2)
+        ].filter(Boolean).join(' - ') || '预约';
+        cardUrl = normalizeBiliUrl(card.reserve.jump_url);
+    } else if (card.type === 'LINK_CARD_TYPE_MATCH' && card.match) {
+        const info = card.match.match_info || {};
+        const teams = [readText(info.left_team?.name), readText(info.right_team?.name)]
+            .filter(Boolean)
+            .join(' vs ');
+        cardText = [readText(info.title), readText(info.sub_title), teams]
+            .filter(Boolean)
+            .join(' - ') || '赛事';
+        cardUrl = normalizeBiliUrl(card.match.jump_url);
+    } else if (card.type === 'LINK_CARD_TYPE_UPOWER_LOTTERY' && card.upower_lottery) {
+        cardText = [
+            readText(card.upower_lottery.title),
+            readText(card.upower_lottery.desc || card.upower_lottery.hint)
+        ].filter(Boolean).join(' - ') || '充电专属抽奖';
+        cardUrl = normalizeBiliUrl(card.upower_lottery.jump_url);
+    } else {
+        cardText = readText(card.title || card.common?.title) || '链接卡片';
+        cardUrl = normalizeBiliUrl(card.jump_url || card.common?.jump_url);
+    }
+
+    return cardUrl ? `🔗 ${cardText}(${cardUrl})` : `📌 ${cardText}`;
+}
+
+/**
+ * 获取专栏封面
+ * @param {string} cvid - 专栏 cvid（basic.rid_str）
+ * @param {string} SESSDATA - 登录凭证
+ * @returns {Promise<string>} 封面图片 URL 无封面时返回空字符串
+ */
+async function getArticleCover(cvid, SESSDATA = '') {
+    if (!cvid) return '';
+    const headers = {
+        ...BILI_HEADER,
+        ...(SESSDATA ? { Cookie: `SESSDATA=${SESSDATA}` } : {})
+    };
+
+    const pickCover = (articleData) => {
+        const rawUrl = articleData?.opus?.article?.cover?.[0]?.url
+            || articleData?.origin_image_urls?.[0]
+            || articleData?.image_urls?.[0]
+            || articleData?.banner_url
+            || '';
+        return rawUrl ? rawUrl.replace(/^http:\/\//i, 'https://') : '';
+    };
+
+    try {
+        const viewResp = await axios.get(BILI_ARTICLE_VIEW.replace("{}", cvid), {
+            headers,
+            timeout: 10000
+        });
+        if (viewResp.data?.code === 0 && viewResp.data?.data) {
+            return pickCover(viewResp.data.data);
+        }
+    } catch (err) {
+        logger.error(`[R插件][B站动态] 请求专栏 view 接口失败(cv${cvid}): ${err.message}`);
+    }
+
+    // 兜底
+    try {
+        const infoResp = await axios.get(BILI_ARTICLE_INFO.replace("{}", cvid), {
+            headers,
+            timeout: 10000
+        });
+        return pickCover(infoResp.data?.data);
+    } catch (err) {
+        logger.error(`[R插件][B站动态] 获取专栏封面失败(cv${cvid}): ${err.message}`);
+        return '';
+    }
 }
 
 /**
