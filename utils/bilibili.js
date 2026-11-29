@@ -615,7 +615,7 @@ export async function getDownloadUrl(url, SESSDATA, qn, duration = 0, smartResol
                 logger.info(`[R插件][BILI下载] 用户指定编码: AVC（若不可用则降级）`);
                 break;
             default:
-                // auto: 默认优先级 av1 > hevc > avc
+                // auto: 默认优先级 hevc > av1 > avc
                 codecPriority = { hevc: 1, av1: 2, avc: 3, unknown: 999 };
                 break;
         }
